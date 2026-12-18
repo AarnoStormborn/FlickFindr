@@ -81,6 +81,8 @@ export const HybridSearchRequestSchema = z.object({
   max_rating: z.number().min(0).max(10).optional(),
   min_runtime: z.number().int().min(0).optional(),
   max_runtime: z.number().int().min(0).optional(),
+  min_year: z.number().int().min(1880).max(2100).optional(),
+  max_year: z.number().int().min(1880).max(2100).optional(),
   skip: z.number()
     .int()
     .min(0)

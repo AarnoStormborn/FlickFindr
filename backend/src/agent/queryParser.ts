@@ -27,6 +27,9 @@ Respond with a single JSON object with ONLY these fields (omit any that are unkn
   "max_rating": number | null,
   "min_runtime": number | null,
   "max_runtime": number | null,
+  "language": string | null,   // lowercase 2-letter ISO 639-1 code of the ORIGINAL language ("korean" -> "ko")
+  "min_year": number | null,   // earliest release year, e.g. 1980 for "the 1980s" or "after 1979"
+  "max_year": number | null,   // latest release year, e.g. 1989 for "the 1980s"
   "sort_by": "rating" | "runtime" | "movie_name" | "metascore" | null,
   "sort_order": "asc" | "desc" | null
 }
@@ -45,6 +48,12 @@ concrete words are the whole point:
 Rules for the other fields:
 - Extract genre / director / actor names EXACTLY as the user phrased them (verbatim substrings).
   Do not invent names, do not add or remove spaces or commas, and output null when uncertain.
+- Decades and eras become a year range: "the 80s" / "1980s" -> min_year 1980, max_year 1989;
+  "90s comedies" -> genre "Comedy", min_year 1990, max_year 1999. A single year sets both bounds.
+- A language or nationality of film ("Korean thriller", "French movies") sets "language" to its
+  ISO code ("ko", "fr"); keep the genre word as "genre" ("Thriller").
+- Extract "directed by X" / "by X" as "directors" and "starring X" as "stars", using the full name
+  when the user gave one; the first name alone is fine if that is all they wrote.
 - Respond with the JSON object only. No markdown fences, no prose.`;
 
 /** Best-effort extraction of the final assistant text from a session's messages. Exported for tests. */
@@ -91,6 +100,11 @@ export function parseJsonObject(raw: string): HybridSearchRequest | undefined {
       max_rating: parsed.max_rating ?? undefined,
       min_runtime: parsed.min_runtime ?? undefined,
       max_runtime: parsed.max_runtime ?? undefined,
+      language: typeof parsed.language === "string" ? parsed.language.trim().toLowerCase() || undefined : undefined,
+      // A year the model got wrong ("1980s", 19) would fail the whole schema and discard a
+      // good plot query with it, so only whole-number years are passed through.
+      min_year: Number.isInteger(parsed.min_year) ? parsed.min_year : undefined,
+      max_year: Number.isInteger(parsed.max_year) ? parsed.max_year : undefined,
     });
     return validated.success ? validated.data : undefined;
   } catch {
@@ -137,6 +151,9 @@ export function mergeAgentParse(
     max_rating: enriched.max_rating ?? base.max_rating,
     min_runtime: enriched.min_runtime ?? base.min_runtime,
     max_runtime: enriched.max_runtime ?? base.max_runtime,
+    language: enriched.language ?? base.language,
+    min_year: enriched.min_year ?? base.min_year,
+    max_year: enriched.max_year ?? base.max_year,
   };
   const valid = HybridSearchRequestSchema.safeParse(merged);
   if (!valid.success) {

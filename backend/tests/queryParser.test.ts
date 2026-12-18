@@ -218,6 +218,30 @@ describe("parse cache only remembers real answers", () => {
  * parses (including ones that keep the user's wording), which means more of these
  * fields actually take effect — so the bound matters more than it did.
  */
+describe("language and year filters from the agent", () => {
+  it("parses language and a decade range", () => {
+    expect(
+      parseJsonObject('{"query":"detective hunts killer","genre":"Thriller","language":" KO ","min_year":1980,"max_year":1989}'),
+    ).toMatchObject({ genre: "Thriller", language: "ko", min_year: 1980, max_year: 1989 });
+  });
+
+  it("drops a malformed year without discarding the plot query", () => {
+    const out = parseJsonObject('{"query":"slashers in a summer camp","min_year":"1980s","max_year":19.5}');
+    expect(out?.query).toBe("slashers in a summer camp");
+    expect(out?.min_year).toBeUndefined();
+    expect(out?.max_year).toBeUndefined();
+  });
+
+  it("carries language and years through mergeAgentParse", () => {
+    const { request, invalid } = mergeAgentParse(
+      { query: "korean thriller", skip: 0, limit: 10, max_year: 1999 },
+      { query: "detective hunts killer", language: "ko", min_year: 1990, max_year: 2005 },
+    );
+    expect(invalid).toBeUndefined();
+    expect(request).toMatchObject({ language: "ko", min_year: 1990 });
+  });
+});
+
 describe("mergeAgentParse", () => {
   const base = { query: "a heist film", skip: 0, limit: 10 } as const;
 

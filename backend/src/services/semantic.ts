@@ -162,7 +162,7 @@ export const semanticService = {
    */
   async hybridSearch(
     db: Queryable,
-    req: { query: string; limit: number; skip?: number; genre?: string; directors?: string; stars?: string; language?: string; min_rating?: number; max_rating?: number; min_runtime?: number; max_runtime?: number },
+    req: { query: string; limit: number; skip?: number; genre?: string; directors?: string; stars?: string; language?: string; min_rating?: number; max_rating?: number; min_runtime?: number; max_runtime?: number; min_year?: number; max_year?: number },
     getEmbedding: (text: string) => Promise<number[]>,
   ): Promise<{ movies: MovieResult[]; total: number; exact_matches: boolean; message: string }> {
     try {
@@ -197,6 +197,8 @@ export const semanticService = {
         addCond("rating", req.max_rating, "<=");
         addCond("runtime", req.min_runtime, ">=");
         addCond("runtime", req.max_runtime, "<=");
+        addCond("release_year", req.min_year, ">=");
+        addCond("release_year", req.max_year, "<=");
 
         const whereSql = `plot_embedding IS NOT NULL${condsData.length ? ` AND ${condsData.join(" AND ")}` : ""}`;
         // COUNT query: same filters numbered from $1 (no vector involved).
