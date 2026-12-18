@@ -26,6 +26,28 @@ cd backend && DATABASE_URL="$(grep -E '^DATABASE_URL=' ../.env | cut -d= -f2-)" 
 reached; a backfill pointed at the wrong database writes tens of thousands of
 rows into it.
 
+## Keeping it fresh: the weekly refresh
+
+New releases arrive without anyone running anything. `.github/workflows/weekly-catalog-refresh.yml`
+runs every Monday at 04:17 UTC (and on demand from the Actions tab) and does, in order:
+
+1. `init:db` (idempotent schema), then `fetch:movies` for the current year (the previous
+   year too in January). Re-fetching a whole year is deliberate: films cross the 50-vote
+   threshold days or weeks after release, and ratings and votes move.
+2. `backfill:keywords`, `embeddings:remote`, `backfill:trailers` and `backfill:providers`
+   for films not yet processed. A film whose plot, title or genre changed has its vectors
+   cleared by the fetch and is re-embedded here.
+3. `check --strict`: the run fails, and GitHub emails you, if embeddings or languages have gaps.
+4. `sync:record`: one row in `catalog_sync` per run, so "when was the catalogue last updated?"
+   is `SELECT max(ran_at) FROM catalog_sync`. `movies.added_at` records when each new film
+   arrived (NULL for films that predate the column).
+
+A normal run takes about 3-8 minutes. Needs the `SUPABASE_DATABASE_URL` and `TMDB_API_KEY`
+repository secrets. To catch up after an outage, run it by hand with `start_year` set back
+(e.g. `2026`); every step resumes from the rows themselves, so a failed run is simply re-run.
+
+The monthly `refresh-providers.yml` still refreshes provider data for the whole catalogue.
+
 ## 1. Verify (do this first, and again at the end)
 
 ```bash
@@ -69,8 +91,8 @@ Either load the archived parquet (the normal route):
 python tools/load-backend/load.py          # reads DATABASE_URL
 ```
 
-or fetch from TMDB directly (`npm run fetch:movies`, resumable per year), or
-load a CSV (`npm run ingest -- <file.csv>`).
+or fetch from TMDB directly (`npm run fetch:movies`, resumable per year; it now writes
+`release_year` and `original_language` itself), or load a CSV (`npm run ingest -- <file.csv>`).
 
 ## 4. Embeddings
 
@@ -100,7 +122,8 @@ npm run backfill:languages -- --fill    # then the per-film remainder
 
 ## 6. Trailers
 
-Data is produced by `pi-ingest` (TMDB `/videos`, scored so sign-language
+New films are covered by the weekly refresh (`npm run backfill:trailers`). The historical
+archive was produced by `pi-ingest` (TMDB `/videos`, scored so sign-language
 versions, Shorts and promo spots never win) and loaded with:
 
 ```bash
@@ -112,8 +135,8 @@ is opened, and caches it. A TMDB failure returns 503 and leaves
 `trailer_checked=false` so it retries later — an outage must never be recorded as
 a permanent "no trailer".
 
-Refresh runs monthly on the Pi (`flickfindr-trailers.timer`); see
-`pi-ingest/README.md`.
+The Pi's monthly trailer timer is retired (the Pi is no longer available);
+`pi-ingest/` is kept only as the record of how the archive was built.
 
 ## 7. Where to watch (providers)
 

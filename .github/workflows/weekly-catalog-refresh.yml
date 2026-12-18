@@ -1,0 +1,130 @@
+name: Weekly catalogue refresh
+
+# Keeps the production catalogue current without the Raspberry Pi: new releases are
+# fetched from TMDB, enriched, embedded and verified once a week.
+#
+# Required repository secrets (the same two refresh-providers.yml uses):
+#   SUPABASE_DATABASE_URL, TMDB_API_KEY
+#
+# Every step is idempotent and resumable (the rows themselves are the checkpoints), so a
+# failed run is fixed by re-running it. This repository is public and the job runs on a
+# standard GitHub-hosted runner, which GitHub does not bill; the timeout bounds a stuck run.
+
+on:
+  schedule:
+    # Mondays 04:17 UTC, off the top of the hour when scheduled runs queue up.
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      start_year:
+        description: "First release year to re-fetch (blank = this year, or last year in January)"
+        required: false
+        default: ""
+      end_year:
+        description: "Last release year to re-fetch (blank = this year)"
+        required: false
+        default: ""
+      providers_limit:
+        description: "Most films to look up watch providers for"
+        required: false
+        default: "500"
+
+# Two refreshes writing the same rows at once would only slow each other down.
+concurrency:
+  group: catalog-refresh
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      DATABASE_URL: ${{ secrets.SUPABASE_DATABASE_URL }}
+      TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check secrets are configured
+        run: |
+          if [ -z "$DATABASE_URL" ] || [ -z "$TMDB_API_KEY" ]; then
+            echo "::error::Set SUPABASE_DATABASE_URL and TMDB_API_KEY repository secrets: this job writes to production and calls TMDB."
+            exit 1
+          fi
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      # The embedding model is ~90 MB. Cached so most runs skip the download.
+      - name: Cache embedding model
+        uses: actions/cache@v4
+        with:
+          path: backend/node_modules/@huggingface/transformers/.cache
+          key: embedding-model-${{ runner.os }}-v1
+
+      - name: Work out the years to re-fetch
+        id: years
+        env:
+          INPUT_START: ${{ github.event.inputs.start_year }}
+          INPUT_END: ${{ github.event.inputs.end_year }}
+        run: |
+          year=$(date -u +%Y)
+          month=$(date -u +%m)
+          # Early in January the previous year is still settling (late votes, credits,
+          # the odd film dated 31 December), so it is re-fetched too.
+          default_start=$year
+          if [ "$month" = "01" ]; then default_start=$((year - 1)); fi
+          start="${INPUT_START:-$default_start}"
+          end="${INPUT_END:-$year}"
+          case "$start$end" in *[!0-9]*) echo "::error::Years must be numbers"; exit 1;; esac
+          if [ "$start" -gt "$end" ]; then echo "::error::start_year must not exceed end_year"; exit 1; fi
+          echo "start=$start" >> "$GITHUB_OUTPUT"
+          echo "end=$end" >> "$GITHUB_OUTPUT"
+          echo "started=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
+      - name: Apply schema (idempotent)
+        run: npm run init:db
+
+      - name: Fetch releases from TMDB
+        env:
+          START_YEAR: ${{ steps.years.outputs.start }}
+          END_YEAR: ${{ steps.years.outputs.end }}
+        run: npm run fetch:movies
+
+      - name: Fetch keywords for new films
+        run: npm run backfill:keywords
+
+      - name: Embed new and changed films
+        run: npm run embeddings:remote
+
+      - name: Fetch trailers for new films
+        run: npm run backfill:trailers
+
+      - name: Look up watch providers for new films
+        env:
+          LIMIT: ${{ github.event.inputs.providers_limit || '500' }}
+        run: |
+          case "$LIMIT" in ''|*[!0-9]*) echo "::error::providers_limit must be a number"; exit 1;; esac
+          npm run backfill:providers -- --limit "$LIMIT"
+
+      # Fails the run (and so emails you) if embeddings or languages have gaps.
+      - name: Verify catalogue health
+        run: npm run check -- --strict
+
+      - name: Record the sync
+        env:
+          STARTED: ${{ steps.years.outputs.started }}
+          YEARS: ${{ steps.years.outputs.start }}-${{ steps.years.outputs.end }}
+          TRIGGER: ${{ github.event_name }}
+        run: npm run sync:record -- --started "$STARTED" --years "$YEARS" --trigger "$TRIGGER" | tee -a "$GITHUB_STEP_SUMMARY"

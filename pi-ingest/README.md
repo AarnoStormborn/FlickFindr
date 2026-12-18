@@ -1,5 +1,9 @@
 # FlickFindr Pi Ingest
 
+> **Retired.** The Raspberry Pi is no longer part of the pipeline. New films are fetched by the
+> weekly GitHub Actions workflow (`.github/workflows/weekly-catalog-refresh.yml`; see
+> `docs/runbook.md`). This directory documents how the original archive was built.
+
 Memory-efficient ingestion job for low-RAM hosts (Raspberry Pi / DietPi,
 ~800MB shared with other jobs): **TMDB → parquet → S3**, with every pull and
 S3 write recorded in a local **SQLite** ledger.

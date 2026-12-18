@@ -20,7 +20,9 @@
     "backfill:providers": "tsx scripts/backfill-providers.ts",
     "test:coverage": "vitest run --coverage",
     "eval:relevance": "tsx scripts/eval-relevance.ts",
-    "backfill:keywords": "tsx scripts/backfill-keywords.ts"
+    "backfill:keywords": "tsx scripts/backfill-keywords.ts",
+    "backfill:trailers": "tsx scripts/backfill-trailers.ts",
+    "sync:record": "tsx scripts/record-sync.ts"
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "^0.84.3",

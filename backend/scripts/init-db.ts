@@ -99,6 +99,29 @@ async function main(): Promise<void> {
     await pool.query("ALTER TABLE movies ADD COLUMN IF NOT EXISTS external_ratings JSONB");
     await pool.query("ALTER TABLE movies ADD COLUMN IF NOT EXISTS ratings_checked BOOLEAN NOT NULL DEFAULT false");
     await pool.query("ALTER TABLE movies ADD COLUMN IF NOT EXISTS ratings_updated_at TIMESTAMPTZ");
+    // When a film entered the catalogue. Added without a default first so the rows that
+    // already exist stay NULL ("before tracking") instead of all being stamped with
+    // the migration time, then given a default so every new film gets its real time.
+    await pool.query("ALTER TABLE movies ADD COLUMN IF NOT EXISTS added_at TIMESTAMPTZ");
+    await pool.query("ALTER TABLE movies ALTER COLUMN added_at SET DEFAULT now()");
+    // One row per catalogue sync (the weekly refresh), so "when was the catalogue last
+    // updated?" has an answer in the data rather than in a CI log.
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS catalog_sync (
+        id SERIAL PRIMARY KEY,
+        ran_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        started_at TIMESTAMPTZ NOT NULL,
+        trigger TEXT NOT NULL DEFAULT 'manual',
+        years TEXT NOT NULL DEFAULT '',
+        films_total INTEGER NOT NULL,
+        films_added INTEGER NOT NULL,
+        missing_embeddings INTEGER NOT NULL,
+        newest_release_year INTEGER
+      )
+    `);
+    // No policies: on Supabase this keeps the table out of the public (anon) API. The
+    // direct database connection the jobs use is unaffected.
+    await pool.query("ALTER TABLE catalog_sync ENABLE ROW LEVEL SECURITY");
     // Plain unique index (NULLs allowed — they are distinct), so
     // ON CONFLICT (tmdb_id) resolves. Replaces any older partial index.
     await pool.query("DROP INDEX IF EXISTS idx_movies_tmdb_id");
