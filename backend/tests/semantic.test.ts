@@ -71,6 +71,27 @@ describe("semanticService.hybridSearch", () => {
     expect(result.movies[0]?.movie_name).toBe("Inception");
   });
 
+  it("applies year range and language filters, binding their values", async () => {
+    const calls: { sql: string; params: unknown[] }[] = [];
+    const db: Queryable = {
+      async query(sql: string, params: unknown[] = []) {
+        calls.push({ sql, params });
+        return { rows: [{ id: 1, movie_name: "Oldboy", similarity_score: 0.7, total: 1 }] };
+      },
+    };
+    await semanticService.hybridSearch(
+      db,
+      { query: "revenge", language: "KO", min_year: 1980, max_year: 1989, limit: 5 },
+      embed,
+    );
+    const data = calls.find((c) => c.sql.includes("ORDER BY"))!;
+    expect(data.sql).toContain("release_year >= ");
+    expect(data.sql).toContain("release_year <= ");
+    expect(data.params).toEqual(expect.arrayContaining(["ko", 1980, 1989]));
+    const count = calls.find((c) => c.sql.includes("count(*)"))!;
+    expect(count.sql).toContain("release_year <= ");
+  });
+
   it("threshold constant is 0.6", () => {
     expect(SIMILARITY_THRESHOLD).toBe(0.6);
   });
