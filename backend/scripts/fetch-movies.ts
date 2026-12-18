@@ -22,6 +22,7 @@ import path from "node:path";
 import "dotenv/config";
 import { getPool, closePool } from "../src/db/pool.js";
 import { logger } from "../src/logger.js";
+import { languageCode, releaseYear } from "../src/services/ingest.js";
 
 const API_KEY: string = (() => {
   const key = process.env.TMDB_API_KEY;
@@ -57,6 +58,7 @@ interface TmdbMovie {
   title?: string;
   overview?: string | null;
   release_date?: string | null;
+  original_language?: string | null;
   vote_average?: number;
   vote_count?: number;
   runtime?: number | null;
@@ -146,18 +148,39 @@ async function ensurePool(): Promise<void> {
   await poolReady;
 }
 
-const OVERVIEW_COLUMNS = `tmdb_id, movie_name, rating, runtime, genre, plot, votes, gross, poster_url`;
+const OVERVIEW_COLUMNS = `tmdb_id, movie_name, release_year, original_language, rating, runtime, genre, plot, votes, gross, poster_url`;
+// release_year and original_language come straight from /discover, so a freshly
+// inserted film is immediately visible to year and language filters. The old
+// statement omitted both, which only worked because the catalogue had been loaded
+// from parquet; the weekly refresh inserts rows this script alone creates.
+//
+// A changed plot, title or genre changes the text the vectors were built from, so the
+// stored embeddings are cleared and the embedding step regenerates them. Unchanged
+// rows keep theirs.
 const UPSERT_SQL = `
   INSERT INTO movies (${OVERVIEW_COLUMNS}, metascore)
-  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULL)
+  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NULL)
   ON CONFLICT (tmdb_id) DO UPDATE SET
+    plot_embedding = CASE
+      WHEN movies.plot IS DISTINCT FROM EXCLUDED.plot
+        OR movies.movie_name IS DISTINCT FROM EXCLUDED.movie_name
+        OR movies.genre IS DISTINCT FROM EXCLUDED.genre
+      THEN NULL ELSE movies.plot_embedding END,
+    keywords_embedding = CASE
+      WHEN movies.movie_name IS DISTINCT FROM EXCLUDED.movie_name
+        OR movies.genre IS DISTINCT FROM EXCLUDED.genre
+      THEN NULL ELSE movies.keywords_embedding END,
     movie_name = EXCLUDED.movie_name,
+    release_year = COALESCE(EXCLUDED.release_year, movies.release_year),
+    original_language = COALESCE(EXCLUDED.original_language, movies.original_language),
     rating = EXCLUDED.rating,
-    runtime = EXCLUDED.runtime,
+    -- /discover carries no runtime or revenue, so a re-fetch must not wipe what the
+    -- detail step stored for the same film.
+    runtime = COALESCE(EXCLUDED.runtime, movies.runtime),
     genre = EXCLUDED.genre,
     plot = EXCLUDED.plot,
     votes = EXCLUDED.votes,
-    gross = EXCLUDED.gross,
+    gross = COALESCE(EXCLUDED.gross, movies.gross),
     poster_url = EXCLUDED.poster_url`;
 
 async function upsertMovie(movie: TmdbMovie): Promise<boolean> {
@@ -174,6 +197,8 @@ async function upsertMovie(movie: TmdbMovie): Promise<boolean> {
   await pool.query(UPSERT_SQL, [
     movie.id,
     movie.title ?? `Movie ${movie.id}`,
+    releaseYear(movie.release_date),
+    languageCode(movie.original_language),
     movie.vote_average ?? null,
     movie.runtime ?? null,
     genre || null,
@@ -204,6 +229,41 @@ async function fetchCredits(movieId: number): Promise<{ directors: string | null
 async function updateCredits(tmdbId: number, directors: string | null, stars: string | null): Promise<void> {
   const pool = getPool();
   await pool.query("UPDATE movies SET directors = $2, stars = $3 WHERE tmdb_id = $1", [tmdbId, directors, stars]);
+}
+
+interface DetailResponse {
+  runtime?: number | null;
+  revenue?: number | null;
+}
+
+/**
+ * Runtime and revenue come from /movie/{id}: /discover carries neither. Only films not
+ * yet `runtime_checked` are asked, so a weekly re-fetch of the whole year costs
+ * requests for the new films alone. A TMDB failure records nothing and the film is
+ * retried next run; a film TMDB has no runtime for is still marked checked.
+ */
+async function fillDetails(tmdbIds: number[]): Promise<void> {
+  if (tmdbIds.length === 0) return;
+  const pool = getPool();
+  const { rows } = await pool.query(
+    "SELECT tmdb_id FROM movies WHERE tmdb_id = ANY($1::int[]) AND runtime_checked = false",
+    [tmdbIds],
+  );
+  await mapConcurrent(rows.map((r) => Number(r.tmdb_id)), CONCURRENCY, async (id) => {
+    try {
+      const d = await tmdbJson<DetailResponse>(`/movie/${id}`, { language: LANGUAGE });
+      await pool.query(
+        `UPDATE movies
+            SET runtime = CASE WHEN $2::int > 0 THEN $2::int ELSE runtime END,
+                gross = COALESCE($3::text, gross),
+                runtime_checked = true
+          WHERE tmdb_id = $1`,
+        [id, d.runtime ?? null, d.revenue && d.revenue > 0 ? String(d.revenue) : null],
+      );
+    } catch (err) {
+      logger.warn({ id, err: err instanceof Error ? err.message : String(err) }, "detail fetch failed");
+    }
+  });
 }
 
 /** Concurrency-limited map over fetch tasks. */
@@ -301,6 +361,8 @@ async function fetchRange(gte: string, lte: string, progress: { completedYears: 
     for (const c of credits) {
       await updateCredits(c.id, c.directors, c.stars);
     }
+
+    await fillDetails(keptIds);
 
     progress.pages[gte] = page;
     saveProgress(progress);
